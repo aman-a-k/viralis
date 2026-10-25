@@ -1,4 +1,25 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import OpenAI from 'openai';
+
+/**
+ * One overall deadline for every AI call made inside `withAiDeadline` — the
+ * fallback chain shares it, so several slow models can't add up past the
+ * serverless function's limit. Outside it, a chain gets DEFAULT_CHAIN_MS.
+ */
+const deadlineStore = new AsyncLocalStorage<number>();
+const DEFAULT_CHAIN_MS = 45_000;
+
+export function withAiDeadline<T>(deadline: number, fn: () => Promise<T>): Promise<T> {
+  return deadlineStore.run(deadline, fn);
+}
+
+/** The AI call ran out of its time budget; the work should be retried later, not failed. */
+export class AiDeadlineError extends Error {
+  constructor() {
+    super('The AI service is slow right now. We’ll keep trying.');
+    this.name = 'AiDeadlineError';
+  }
+}
 
 /**
  * Viralis talks to any OpenAI-compatible chat API. The provider and key are
@@ -111,21 +132,27 @@ function withModelFallback(client: OpenAI, provider: AiProvider, chain: string[]
   const wrapped = async (params: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming, opts?: OpenAI.RequestOptions) => {
     // Only reroute calls made with the configured model.
     if (params.model !== models[0] || models.length === 1) return create(params, opts);
+    const deadline = Math.min(deadlineStore.getStore() ?? Infinity, Date.now() + DEFAULT_CHAIN_MS);
     const pref = preferred.get(provider);
     const order = pref && pref.until > Date.now() ? [pref.model, ...models.filter((m) => m !== pref.model)] : models;
     let lastErr: unknown;
     for (let i = 0; i < order.length; i++) {
       const last = i === order.length - 1;
+      const remaining = deadline - Date.now();
+      if (remaining < 2_000) throw new AiDeadlineError();
       try {
         const res = await create(
           { ...params, model: order[i], ...(provider === 'gemini' && !params.reasoning_effort ? { reasoning_effort: 'low' as const } : {}) },
-          { ...opts, timeout: last ? 45_000 : 25_000, maxRetries: last ? 1 : 0 }
+          // Each model gets its share, never more than what's left overall; no
+          // SDK retries, since a retry would ignore the shared deadline.
+          { ...opts, timeout: Math.min(last ? remaining : 25_000, remaining), maxRetries: 0 }
         );
         if (order[i] !== models[0]) preferred.set(provider, { model: order[i], until: Date.now() + PREFER_MS });
         else preferred.delete(provider);
         return res;
       } catch (err) {
         lastErr = err;
+        if (err instanceof OpenAI.APIConnectionTimeoutError && deadline - Date.now() < 2_000) throw new AiDeadlineError();
         if (last || !isFallbackWorthy(err)) throw err;
         console.warn(`[llm] ${order[i]} failed (${(err as Error).message?.slice(0, 80)}); trying ${order[i + 1]}`);
       }

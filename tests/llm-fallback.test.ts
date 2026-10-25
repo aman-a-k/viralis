@@ -50,4 +50,27 @@ describe('AI model fallback', () => {
     await expect(client.chat.completions.create({ model, messages: [{ role: 'user', content: 'hi' }] })).rejects.toMatchObject({ status: 401 });
     expect(calls).toEqual(['gemini-3-flash-preview']);
   });
+
+  it('stops the whole fallback chain at the shared deadline', async () => {
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+      calls.push(JSON.parse(String(init.body)).model);
+      init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    })));
+    const { getLlmClient, withAiDeadline, AiDeadlineError } = await import('@/lib/llm');
+    const { client, model } = await getLlmClient();
+    const started = Date.now();
+    await expect(
+      withAiDeadline(Date.now() + 3_000, () => client.chat.completions.create({ model, messages: [{ role: 'user', content: 'hi' }] }))
+    ).rejects.toBeInstanceOf(AiDeadlineError);
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(calls).toEqual(['gemini-3-flash-preview']); // no time left to try another model
+  });
+
+  it('refuses to start a call when the budget is already spent', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => reply('late')));
+    const { getLlmClient, withAiDeadline, AiDeadlineError } = await import('@/lib/llm');
+    const { client, model } = await getLlmClient();
+    await expect(withAiDeadline(Date.now() + 500, () => client.chat.completions.create({ model, messages: [{ role: 'user', content: 'hi' }] }))).rejects.toBeInstanceOf(AiDeadlineError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });
