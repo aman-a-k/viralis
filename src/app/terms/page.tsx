@@ -1,4 +1,4 @@
-import { LegalPage, BUSINESS } from '@/components/LegalPage';
+import { LegalPage, BUSINESS, SupportLink } from '@/components/LegalPage';
 import { PLANS } from '@/lib/plans';
 
 export const metadata = { title: 'Terms of Service — Viralis' };
@@ -38,7 +38,7 @@ export default function TermsPage() {
       <h2>10. Changes and law</h2>
       <p>We’ll notify you by email of material changes at least 14 days before they apply. These terms are governed by the laws of India, with courts in Mangaluru, Karnataka having jurisdiction.</p>
 
-      <p>Questions: <a href={`mailto:${BUSINESS.email}`}>{BUSINESS.email}</a></p>
+      <p>Questions: <SupportLink /></p>
     </LegalPage>
   );
 }

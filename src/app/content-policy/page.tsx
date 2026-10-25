@@ -1,4 +1,4 @@
-import { LegalPage, BUSINESS } from '@/components/LegalPage';
+import { LegalPage, SupportLink } from '@/components/LegalPage';
 
 export const metadata = { title: 'Content Policy — Viralis' };
 
@@ -22,7 +22,7 @@ export default function ContentPolicyPage() {
       <p>When you publish, you choose the audience settings and declare whether a clip is made for kids or contains realistic AI-generated or altered content. Answer these accurately — they’re your legal responsibility on YouTube.</p>
 
       <h2>Reporting</h2>
-      <p>If you believe content processed with Viralis infringes your rights, write to <a href={`mailto:${BUSINESS.email}`}>{BUSINESS.email}</a> with details. We act on valid notices and may suspend accounts that repeatedly violate this policy.</p>
+      <p>If you believe content processed with Viralis infringes your rights, write to <SupportLink /> with details. We act on valid notices and may suspend accounts that repeatedly violate this policy.</p>
     </LegalPage>
   );
 }

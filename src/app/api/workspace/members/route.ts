@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireWorkspace, audit } from '@/lib/workspace';
-import { errorResponse, badRequest, forbidden, notFound } from '@/lib/http';
+import { errorResponse, badRequest, forbidden, notFound, HttpError } from '@/lib/http';
 import { randomToken, sha256 } from '@/lib/crypto';
 import { appUrl, sendEmail, escapeHtml } from '@/lib/email';
 
@@ -44,22 +44,37 @@ export async function POST(req: Request) {
 
     const already = await prisma.membership.findFirst({ where: { workspaceId: ctx.workspaceId, user: { email: normalized } } });
     if (already) throw badRequest('That person is already in this workspace.');
-    const pending = await prisma.invite.count({ where: { workspaceId: ctx.workspaceId, acceptedAt: null, expiresAt: { gt: new Date() } } });
-    if (pending >= 20) throw badRequest('Too many pending invites. Revoke some first.');
+    // Inviting someone who already has a pending invite re-sends it (with a
+    // fresh link) instead of stacking up another record.
+    const existing = await prisma.invite.findFirst({ where: { workspaceId: ctx.workspaceId, email: normalized, acceptedAt: null, expiresAt: { gt: new Date() } } });
+    if (!existing) {
+      const pending = await prisma.invite.count({ where: { workspaceId: ctx.workspaceId, acceptedAt: null, expiresAt: { gt: new Date() } } });
+      if (pending >= 20) throw badRequest('Too many pending invites. Revoke some first.');
+    }
 
     const token = randomToken();
-    await prisma.invite.create({
-      data: { workspaceId: ctx.workspaceId, email: normalized, role, tokenHash: sha256(token), invitedById: ctx.userId, expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) },
-    });
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    // Send first: if delivery fails nothing is recorded, so a retry starts clean
+    // and an undelivered invite never counts against the limit.
     await sendEmail(
       normalized,
       `You're invited to ${ctx.workspaceName} on Viralis`,
       `Join ${ctx.workspaceName}`,
       `<p>${escapeHtml(ctx.email || 'A teammate')} invited you to collaborate in <strong>${escapeHtml(ctx.workspaceName)}</strong> on Viralis. The invite works for 7 days.</p>`,
       { label: 'Accept invite', url: `${appUrl()}/invite?token=${encodeURIComponent(token)}` }
-    );
+    ).catch((err) => {
+      console.error('[invite] email failed', err);
+      throw new HttpError(503, 'The invite email couldn’t be sent, so no invite was created. Try again in a moment.', 'email_failed');
+    });
+    if (existing) {
+      await prisma.invite.update({ where: { id: existing.id }, data: { tokenHash: sha256(token), role, expiresAt, invitedById: ctx.userId } });
+    } else {
+      await prisma.invite.create({
+        data: { workspaceId: ctx.workspaceId, email: normalized, role, tokenHash: sha256(token), invitedById: ctx.userId, expiresAt },
+      });
+    }
     await audit(ctx, 'member.invite', { email: normalized, role });
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, resent: !!existing });
   } catch (error) {
     return errorResponse(error, 'Could not send the invite.', 'api/workspace/members POST');
   }

@@ -127,6 +127,13 @@ export function SettingsView({ data, onRefresh }: Props) {
     });
   };
 
+  const resendInvite = (email: string, role: string) =>
+    act(`resend-${email}`, async () => {
+      await api('/api/workspace/members', { body: { email, role } });
+      toast.success(`Invite re-sent to ${email}.`);
+      loadMembers();
+    });
+
   const removeMember = (body: Record<string, string>, confirmText: string) =>
     act('remove', async () => {
       if (!window.confirm(confirmText)) return;
@@ -310,7 +317,12 @@ export function SettingsView({ data, onRefresh }: Props) {
                 <span className="truncate">{i.email}<br /><span className="text-subtle" style={{ fontSize: '0.72rem' }}>Invited · {i.role}</span></span>
               </span>
               <span className="badge badge-warning">Pending</span>
-              {isAdmin && <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeMember({ inviteId: i.id }, `Revoke the invite for ${i.email}?`)}>Revoke</button>}
+              {isAdmin && (
+                <span style={{ display: 'inline-flex', gap: '0.2rem' }}>
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={busy === `resend-${i.email}`} onClick={() => resendInvite(i.email, i.role)}>Resend</button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeMember({ inviteId: i.id }, `Revoke the invite for ${i.email}?`)}>Revoke</button>
+                </span>
+              )}
             </li>
           ))}
         </ul>

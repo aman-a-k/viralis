@@ -1,14 +1,20 @@
 import React from 'react';
 import Link from 'next/link';
 import { BrandMark } from './BrandMark';
+import { supportEmail } from '@/lib/email';
 
 export const BUSINESS = {
   name: 'Viralis',
   operator: process.env.LEGAL_OPERATOR_NAME || 'Aman A K',
   city: 'Mangaluru, Karnataka, India',
-  email: process.env.SUPPORT_EMAIL || 'support@example.com',
   updated: '11 October 2026',
 };
+
+/** The support address as a link — never a placeholder. Without one configured, points to the Contact page. */
+export function SupportLink() {
+  const email = supportEmail();
+  return email ? <a href={`mailto:${email}`}>{email}</a> : <a href="/contact">our Contact page</a>;
+}
 
 export function LegalPage({ title, children }: { title: string; children: React.ReactNode }) {
   return (

@@ -14,8 +14,9 @@ export function appUrl(): string {
   return (process.env.APP_URL || process.env.NEXTAUTH_URL || 'http://localhost:3000').replace(/\/$/, '');
 }
 
-export function supportEmail(): string {
-  return process.env.SUPPORT_EMAIL || process.env.EMAIL_FROM?.replace(/^.*<|>.*$/g, '') || 'support@example.com';
+/** The monitored support address (SUPPORT_EMAIL, else the sending address), or null when neither is set. */
+export function supportEmail(): string | null {
+  return process.env.SUPPORT_EMAIL?.trim() || process.env.EMAIL_FROM?.replace(/^.*<|>.*$/g, '').trim() || null;
 }
 
 const escape = (s: string) =>
@@ -30,7 +31,7 @@ function layout(heading: string, body: string, cta?: { label: string; url: strin
 <div style="font-size:15px;line-height:1.55;color:#333">${body}</div>
 ${cta ? `<p style="margin:28px 0"><a href="${escape(cta.url)}" style="background:#111;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600;display:inline-block">${escape(cta.label)}</a></p>
 <p style="font-size:12px;color:#777;word-break:break-all">Or paste this link into your browser: ${escape(cta.url)}</p>` : ''}
-<p style="font-size:12px;color:#777;margin-top:28px">Questions? Reply to this email or write to ${escape(supportEmail())}.</p>
+<p style="font-size:12px;color:#777;margin-top:28px">Questions? Reply to this email${supportEmail() ? ` or write to ${escape(supportEmail()!)}` : ''}.</p>
 </td></tr></table></td></tr></table></body></html>`;
 }
 
@@ -50,7 +51,7 @@ export async function sendEmail(to: string, subject: string, heading: string, bo
       to: [to],
       subject,
       html: layout(heading, bodyHtml, cta),
-      reply_to: supportEmail(),
+      ...(supportEmail() ? { reply_to: supportEmail() } : {}),
     }),
     signal: AbortSignal.timeout(15_000),
   });
