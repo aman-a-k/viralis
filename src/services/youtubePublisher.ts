@@ -51,6 +51,17 @@ export async function publishClipToYouTube(workspaceId: string, clipId: string, 
   if (!clip) throw new HttpError(404, 'Clip not found.');
   const media = clip.renderBlobPath || clip.videoUrl;
   if (!media) throw badRequest('Export this clip before publishing it.');
+  // Only an export of the clip as it is now may go out: after an edit (or
+  // while a new export runs, or after one failed) the file shows an older version.
+  if (clip.renderStatus && clip.renderStatus !== 'rendered') {
+    throw badRequest(
+      clip.renderStatus === 'stale' ? 'You edited this clip after exporting it. Export it again, then publish.'
+        : clip.renderStatus === 'expired' ? 'This export was deleted after your retention period. Export it again, then publish.'
+          : clip.renderStatus === 'failed' ? 'The latest export failed. Export it again, then publish.'
+            : 'This clip is still exporting. Publish when the export is ready.',
+      'export_not_current'
+    );
+  }
   if (clip.status !== 'approved' && clip.status !== 'published') {
     throw badRequest('Approve this clip in the review queue before publishing it.');
   }

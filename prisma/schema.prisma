@@ -474,7 +474,7 @@ model UsageEntry {
   workspaceId String
   metric      String // "source_seconds" | "exports"
   amount      Int
-  status      String    @default("reserved") // "reserved" | "committed" | "released"
+  status      String    @default("reserved") // "reserved" | "committed" | "released" | "refunded"
   refType     String? // "project" | "clip"
   refId       String?
   note        String?

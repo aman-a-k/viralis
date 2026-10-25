@@ -155,3 +155,26 @@ export async function releaseUsage(entryId: string | null | undefined, note?: st
 export async function linkUsage(entryId: string, refId: string) {
   await prisma.usageEntry.update({ where: { id: entryId }, data: { refId } });
 }
+
+/**
+ * Returns a project's committed processing time when the project fails on
+ * our side (analysis error, no usable result). The entries stay in the
+ * ledger as "refunded" for the audit trail and stop counting toward the
+ * allowance; running it twice refunds nothing more.
+ */
+export async function refundProjectUsage(projectId: string, reason: string) {
+  const res = await prisma.usageEntry.updateMany({
+    where: { refType: 'project', refId: projectId, metric: 'source_seconds', status: 'committed' },
+    data: { status: 'refunded', note: `refunded: ${reason}`.slice(0, 300) },
+  });
+  return res.count;
+}
+
+/** True when the project's processing time was refunded and nothing is currently charged for it. */
+export async function projectUsageRefunded(projectId: string) {
+  const entries = await prisma.usageEntry.findMany({
+    where: { refType: 'project', refId: projectId, metric: 'source_seconds' },
+    select: { status: true },
+  });
+  return entries.some((e) => e.status === 'refunded') && !entries.some((e) => e.status === 'committed' || e.status === 'reserved');
+}

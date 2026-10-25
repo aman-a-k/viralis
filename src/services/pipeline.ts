@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { after } from 'next/server';
-import type { Job, Project, Clip } from '@prisma/client';
+import type { Job, Project, Clip, Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { HttpError, badRequest, paymentRequired } from '../lib/http';
 import {
@@ -15,7 +15,7 @@ import {
   findAbandonedJobs,
   cancelJobs,
 } from '../lib/jobs';
-import { reserveUsage, commitUsage, releaseUsage, linkUsage, getEntitlement } from '../lib/usage';
+import { reserveUsage, commitUsage, releaseUsage, linkUsage, getEntitlement, refundProjectUsage, projectUsageRefunded } from '../lib/usage';
 import { belongsToWorkspace, sourcePathPrefix, signedReadUrl, renderPathPrefix, isBlobUrl, deleteMedia } from '../lib/storage';
 import {
   segmentsToWords,
@@ -30,7 +30,7 @@ import {
   type TranscriptWord,
   type CaptionCue,
 } from '../lib/captions';
-import { describeLlmError, MissingApiKeyError } from '../lib/llm';
+import { describeLlmError, MissingApiKeyError, AiDeadlineError, withAiDeadline } from '../lib/llm';
 import { analyzeChunk, chunkTranscript, selectClips, candidatesPerChunk, type AnalyzedClip, type AnalyzeOptions } from './analyzerService';
 import { fetchYouTubeMetadata, fetchYouTubeVideo, fetchYouTubeDurationSeconds, extractVideoId } from './youtubeService';
 import { FeedbackLoopService } from './feedbackLoopService';
@@ -331,12 +331,18 @@ export async function reanalyzeProject(actor: Actor, projectId: string, clipCoun
   if (!project) throw new HttpError(404, 'Project not found.');
   if (!project.transcriptJson) throw badRequest('This project has no transcript yet.');
   if (['transcribing', 'analyzing'].includes(project.status)) throw badRequest('This project is still being processed.');
+  // Re-analysis reuses the already-paid-for transcript and isn't metered —
+  // unless the earlier failure refunded it, in which case it's charged again.
+  if (await projectUsageRefunded(project.id)) {
+    const usage = await reserveUsage(actor.workspaceId, 'source_seconds', project.duration || 60, { refType: 'project', refId: project.id, note: 'reprocess after refund' }, { unlimited: actor.unlimited });
+    await commitUsage(usage.id);
+  }
   await prisma.project.update({ where: { id: project.id }, data: { status: 'analyzing', stage: 'Finding clips', errorMessage: null } });
-  // Re-analysis reuses the already-paid-for transcript, so it isn't metered.
   await startAnalysis(project, { desiredClipCount: clipCount, config, replaceCandidates: true });
 }
 
 const ANALYSIS_CONCURRENCY = 2;
+const ANALYSIS_AI_BUDGET_MS = 48_000;
 
 /**
  * Advances one analysis job by as many transcript windows as fit in the time
@@ -348,7 +354,11 @@ export async function runAnalysisSlice(opts: { jobId?: string; projectId?: strin
   const holder = `app:${randomUUID()}`;
   const job = await claimJob(holder, ['analyze'], { jobId: opts.jobId, projectId: opts.projectId });
   if (!job) return null;
-  const deadline = Date.now() + (opts.budgetMs ?? 40_000);
+  const startedAt = Date.now();
+  const deadline = startedAt + (opts.budgetMs ?? 40_000);
+  // No AI call in this slice may run past this, whatever the provider does,
+  // so the request finishes inside the 60s function limit.
+  const aiDeadline = startedAt + ANALYSIS_AI_BUDGET_MS;
   const payload = parsePayload<AnalyzePayload>(job);
   const progress: AnalyzeProgress = job.result ? JSON.parse(job.result) : { candidates: [], doneChunks: [] };
 
@@ -379,13 +389,17 @@ export async function runAnalysisSlice(opts: { jobId?: string; projectId?: strin
     let pending = chunks.filter((c) => !progress.doneChunks.includes(c.index));
     // Always make progress: at least one batch per slice, then as many as fit.
     let first = true;
-    while (pending.length && (first || Date.now() < deadline)) {
+    let slowestBatch = 0;
+    // Start another batch only if one as slow as the slowest so far still fits.
+    while (pending.length && (first || Date.now() + slowestBatch < deadline)) {
       first = false;
+      const batchStart = Date.now();
       // Keep the lease while a slow AI call runs; if another run took the
       // job over meanwhile, stop — that run owns the result now.
       if (!(await heartbeatJob(job.id, holder, `Analyzing ${progress.doneChunks.length}/${chunks.length} parts`))) return null;
       const batch = pending.slice(0, ANALYSIS_CONCURRENCY);
-      const results = await Promise.all(batch.map((c) => analyzeChunk(meta, c, perChunk, options)));
+      const results = await withAiDeadline(aiDeadline, () => Promise.all(batch.map((c) => analyzeChunk(meta, c, perChunk, options))));
+      slowestBatch = Math.max(slowestBatch, Date.now() - batchStart);
       results.forEach((r, i) => {
         progress.candidates.push(...r);
         progress.doneChunks.push(batch[i].index);
@@ -460,6 +474,11 @@ export async function runAnalysisSlice(opts: { jobId?: string; projectId?: strin
   } catch (err) {
     const message = err instanceof MissingApiKeyError ? err.message : describeLlmError(err);
     const status = (err as { status?: number })?.status;
+    if (err instanceof AiDeadlineError) {
+      // Out of time for this request: progress is saved and the next poll resumes it.
+      await yieldJob(job.id, holder, progress, { delaySeconds: 5, progress: 'Waiting for the AI service' });
+      return { status: 'partial' as const };
+    }
     if (status === 429) {
       // Provider rate limit: come back in a minute without burning an attempt.
       await yieldJob(job.id, holder, progress, { delaySeconds: 60, progress: 'Waiting for the AI service' });
@@ -474,6 +493,9 @@ export async function runAnalysisSlice(opts: { jobId?: string; projectId?: strin
 
 async function markProjectFailed(projectId: string, message: string) {
   await prisma.project.update({ where: { id: projectId }, data: { status: 'failed', stage: null, errorMessage: message.slice(0, 500) } });
+  // A project that produced nothing doesn't cost the customer anything
+  // (Billing promises failures on our side are returned).
+  await refundProjectUsage(projectId, message.slice(0, 120));
 }
 
 // ─── Rendering ───────────────────────────────────────────────────────────
@@ -512,7 +534,23 @@ export async function requestRender(actor: Actor, clipId: string, aspectRatio: A
     throw new HttpError(500, 'Caption check failed for this clip. Please contact support.', 'caption_coverage');
   }
 
-  const usage = await reserveUsage(actor.workspaceId, 'exports', 1, { refType: 'clip', refId: clip.id, note: aspectRatio }, { unlimited: actor.unlimited });
+  // Claim the clip atomically before charging anything: of several
+  // simultaneous export requests (two tabs, two teammates, a retry) only one
+  // passes; the rest get the export that's already under way.
+  const claimed = await prisma.clip.updateMany({
+    where: { id: clip.id, OR: [{ renderStatus: null }, { renderStatus: { notIn: ['queued', 'rendering'] } }] },
+    data: { renderStatus: 'queued', renderError: null },
+  });
+  if (claimed.count === 0) return prisma.clip.findUniqueOrThrow({ where: { id: clip.id } });
+  const unclaim = () => prisma.clip.update({ where: { id: clip.id }, data: { renderStatus: clip.renderStatus } }).catch(() => {});
+
+  let usage;
+  try {
+    usage = await reserveUsage(actor.workspaceId, 'exports', 1, { refType: 'clip', refId: clip.id, note: aspectRatio }, { unlimited: actor.unlimited });
+  } catch (err) {
+    await unclaim();
+    throw err;
+  }
   try {
     const job = await enqueueJob({
       workspaceId: actor.workspaceId,
@@ -539,8 +577,14 @@ export async function requestRender(actor: Actor, clipId: string, aspectRatio: A
     });
   } catch (err) {
     await releaseUsage(usage.id, 'render enqueue failed');
+    await unclaim();
     throw err;
   }
+}
+
+/** The settings that shape an exported video; an export is current only while they match the clip. */
+function renderSignature(p: Pick<RenderPayload, 'captionStyle' | 'captionPosition' | 'layout' | 'cropX' | 'startTime' | 'endTime' | 'cues'>) {
+  return JSON.stringify([p.captionStyle, p.captionPosition, p.layout, p.cropX, p.startTime, p.endTime, p.cues]);
 }
 
 // ─── Worker hand-off ─────────────────────────────────────────────────────
@@ -653,13 +697,23 @@ export async function onWorkerJobSucceeded(job: Job, result: unknown) {
   if (job.type === 'render') {
     const p = parsePayload<RenderPayload>(job);
     const r = result as RenderResult;
-    const clip = await prisma.clip.findUnique({ where: { id: p.clipId } });
-    const previous = clip?.renderBlobPath;
+    const clip = await prisma.clip.findUnique({ where: { id: p.clipId }, include: { project: true } });
+    await commitUsage(p.usageEntryId); // the export was produced either way
+    if (!clip) return;
+    // A newer export superseded this one: keep the newer state, drop this file.
+    if (clip.renderJobId && clip.renderJobId !== job.id) {
+      if (r.pathname !== clip.renderBlobPath) await deleteMedia([r.pathname]);
+      return;
+    }
+    // The clip was edited while this export ran: the file is real but shows
+    // the old version, so it's kept as stale rather than marked current.
+    const current = clipCues(clip, clip.project);
+    const upToDate = renderSignature(p) === renderSignature({ ...clip, cues: current.cues });
+    const previous = clip.renderBlobPath;
     await prisma.clip.update({
       where: { id: p.clipId },
-      data: { renderStatus: 'rendered', renderBlobPath: r.pathname, renderedAspect: p.aspectRatio, renderJobId: null, renderError: null },
+      data: { renderStatus: upToDate ? 'rendered' : 'stale', renderBlobPath: r.pathname, renderedAspect: p.aspectRatio, renderJobId: null, renderError: null },
     });
-    await commitUsage(p.usageEntryId);
     if (previous && previous !== r.pathname) await deleteMedia([previous]);
   }
 }
@@ -719,8 +773,15 @@ export async function sendToReview(actor: Pick<Actor, 'workspaceId' | 'userId'>,
   } catch {
     captions = {};
   }
-  await prisma.$transaction([
-    prisma.approvalQueue.create({
+  await prisma.$transaction(async (tx) => {
+    // Only the request that moves the clip into review creates the entry, so
+    // concurrent submissions leave exactly one pending item.
+    const moved = await tx.clip.updateMany({
+      where: { id: clip.id, status: { notIn: ['in_review', 'approved', 'published'] } },
+      data: { status: 'in_review' },
+    });
+    if (moved.count === 0) return;
+    await tx.approvalQueue.create({
       data: {
         workspaceId: actor.workspaceId,
         topic: clip.title,
@@ -733,9 +794,8 @@ export async function sendToReview(actor: Pick<Actor, 'workspaceId' | 'userId'>,
         status: 'pending',
         clipId: clip.id,
       },
-    }),
-    prisma.clip.update({ where: { id: clip.id }, data: { status: 'in_review' } }),
-  ]);
+    });
+  });
   return clip;
 }
 
@@ -748,25 +808,28 @@ export async function decideReview(actor: Actor, approvalId: string, decision: '
   if (!item) throw new HttpError(404, 'Item not found.');
   if (item.status !== 'pending') return { item, message: `Already ${item.status}.` };
 
-  if (decision === 'reject') {
-    await prisma.$transaction([
-      prisma.approvalQueue.update({ where: { id: item.id }, data: { status: 'rejected', rejectionReason: reason?.slice(0, 500) || null } }),
-      ...(item.clipId ? [prisma.clip.update({ where: { id: item.clipId }, data: { status: 'rejected' } })] : []),
-    ]);
-    return { item, message: 'Rejected.' };
+  // The first decision wins: a concurrent approve and reject can't both apply.
+  const decided = await prisma.$transaction(async (tx) => {
+    const res = await tx.approvalQueue.updateMany({
+      where: { id: item.id, status: 'pending' },
+      data: decision === 'reject' ? { status: 'rejected', rejectionReason: reason?.slice(0, 500) || null } : { status: 'approved' },
+    });
+    if (res.count === 0) return false;
+    if (item.clipId) await tx.clip.update({ where: { id: item.clipId }, data: { status: decision === 'reject' ? 'rejected' : 'approved' } });
+    return true;
+  });
+  if (!decided) {
+    const now = await prisma.approvalQueue.findUnique({ where: { id: item.id } });
+    return { item, message: `Already ${now?.status ?? 'decided'}.` };
   }
-
-  await prisma.$transaction([
-    prisma.approvalQueue.update({ where: { id: item.id }, data: { status: 'approved' } }),
-    ...(item.clipId ? [prisma.clip.update({ where: { id: item.clipId }, data: { status: 'approved' } })] : []),
-  ]);
+  if (decision === 'reject') return { item, message: 'Rejected.' };
   if (!item.clipId) return { item, message: 'Approved. The script is saved under Script ideas.' };
 
   const clip = await prisma.clip.findUnique({ where: { id: item.clipId }, include: { project: { select: { sourceType: true } } } });
   if (clip?.project.sourceType === 'transcript') {
     return { item, message: 'Approved. This clip came from a pasted transcript, so there’s no video to export — download its captions instead.' };
   }
-  if (clip && !clip.renderBlobPath && !clip.videoUrl && !['queued', 'rendering'].includes(clip.renderStatus || '')) {
+  if (clip && ((!clip.renderBlobPath && !clip.videoUrl) || clip.renderStatus === 'stale') && !['queued', 'rendering'].includes(clip.renderStatus || '')) {
     try {
       await requestRender(actor, clip.id, (isAspect(clip.renderedAspect) ? clip.renderedAspect : '9:16'));
       return { item, message: 'Approved — exporting the video now.' };
@@ -797,6 +860,12 @@ type ProjectWithClips = Project & {
   clips: (Clip & { schedules?: { status: string; postUrl: string | null; error: string | null }[] })[];
   jobs?: Job[];
 };
+
+/** What the browser's project list needs: clips (with their latest publish) and any running job. */
+export const PROJECT_INCLUDE = {
+  clips: { orderBy: { startTime: 'asc' as const }, include: { schedules: { where: { platform: 'youtube' }, orderBy: { createdAt: 'desc' as const }, take: 1 } } },
+  jobs: { where: { status: { in: ['queued', 'running'] } }, orderBy: { createdAt: 'desc' as const }, take: 1 },
+} satisfies Prisma.ProjectInclude;
 
 export function serializeProject(p: ProjectWithClips) {
   const job = p.jobs?.[0];

@@ -206,7 +206,9 @@ export function ClipCard({ clip, project, index, channelConnected, canRender = t
           <a href={clip.publish!.postUrl!} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm" style={{ alignSelf: 'flex-start' }}>
             <Check size={13} color="var(--green)" /> Live on YouTube <ExternalLink size={12} />
           </a>
-        ) : clip.status === 'approved' && clip.hasRender && clip.renderStatus !== 'expired' ? (
+        ) : clip.status === 'approved' && clip.hasRender && clip.renderStatus !== 'rendered' && clip.renderStatus !== 'expired' && !working ? (
+          <p className="text-subtle" style={{ fontSize: '0.75rem' }}>Export this clip again to publish your latest edits.</p>
+        ) : clip.status === 'approved' && clip.hasRender && (clip.renderStatus === 'rendered' || clip.renderStatus === null) ? (
           channelConnected ? (
             <span className="action-group">
               <select className="input-field select-sm" aria-label="YouTube visibility" value={privacy} onChange={(e) => setPrivacy(e.target.value as typeof privacy)}>
