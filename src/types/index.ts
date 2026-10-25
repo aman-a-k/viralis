@@ -137,6 +137,8 @@ export interface DashboardData {
   user: { email: string | null; emailVerified: boolean; role: 'owner' | 'admin' | 'member'; isPlatformAdmin: boolean };
   workspace: { id: string; name: string; retentionDays: number };
   projects: ProjectData[];
+  /** Where /api/projects continues after the dashboard's newest page; null when there's nothing older. */
+  projectsCursor: string | null;
   stats: { projects: number; clipsFound: number; clipsExported: number; clipsPublished: number; avgWatchThrough: number | null };
   plan: PlanSummary;
   channel: { connected: boolean; title?: string | null; status?: string; lastError?: string | null; legacy?: boolean };

@@ -3,7 +3,9 @@ import { prisma } from '@/lib/prisma';
 import { requireWorkspace } from '@/lib/workspace';
 import { errorResponse } from '@/lib/http';
 import { getEntitlement, getUsage } from '@/lib/usage';
-import { serializeProject } from '@/services/pipeline';
+import { serializeProject, PROJECT_INCLUDE } from '@/services/pipeline';
+
+const DASHBOARD_PROJECTS = 20;
 import { getConnection, platformOAuthConfigured } from '@/services/youtubeConnection';
 import { emailConfigured } from '@/lib/email';
 import { billingConfigured } from '@/services/billing';
@@ -22,12 +24,9 @@ export async function GET() {
       // Transcripts (often 100KB+) are never needed by the dashboard.
       prisma.project.findMany({
         where: { workspaceId: ws },
-        orderBy: { createdAt: 'desc' },
-        take: 20,
-        include: {
-          clips: { orderBy: { startTime: 'asc' }, include: { schedules: { where: { platform: 'youtube' }, orderBy: { createdAt: 'desc' }, take: 1 } } },
-          jobs: { where: { status: { in: ['queued', 'running'] } }, orderBy: { createdAt: 'desc' }, take: 1 },
-        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: DASHBOARD_PROJECTS,
+        include: PROJECT_INCLUDE,
       }),
       Promise.all([
         prisma.clip.count({ where: { workspaceId: ws } }),
@@ -38,6 +37,19 @@ export async function GET() {
       getConnection(ws),
       prisma.workspace.findUnique({ where: { id: ws }, select: { name: true, retentionDays: true } }),
     ]);
+
+    // Clips waiting in Review need their project for previews even when it's
+    // older than the newest page; older projects are paged in by /api/projects.
+    const projectsCursor = counts[3] > projects.length ? projects[projects.length - 1]?.id ?? null : null;
+    const listed = new Set(projects.map((p) => p.id));
+    const reviewClipIds = approvalQueue.map((a) => a.clipId).filter((id): id is string => !!id);
+    if (reviewClipIds.length) {
+      const extra = await prisma.project.findMany({
+        where: { workspaceId: ws, id: { notIn: [...listed] }, clips: { some: { id: { in: reviewClipIds } } } },
+        include: PROJECT_INCLUDE,
+      });
+      projects.push(...extra);
+    }
 
     const ent = await getEntitlement(ws, { unlimited: ctx.isPlatformAdmin });
     const used = await getUsage(ws, ent);
@@ -59,6 +71,7 @@ export async function GET() {
         user: { email: ctx.email, emailVerified: ctx.emailVerified, role: ctx.role, isPlatformAdmin: ctx.isPlatformAdmin },
         workspace: { id: ws, name: workspace?.name || ctx.workspaceName, retentionDays: workspace?.retentionDays ?? 30 },
         projects: projects.map(serializeProject),
+        projectsCursor,
         stats: {
           projects: projectCount,
           clipsFound,

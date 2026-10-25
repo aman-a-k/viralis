@@ -86,10 +86,20 @@ export function StudioView({ data, onRefresh, onGoToSettings, onGoToBilling, ini
 
   // Projects (server list, overlaid with fresher per-project polls)
   const [overrides, setOverrides] = useState<Record<string, ProjectData>>({});
-  const projects = useMemo(() => data.projects.map((p) => {
-    const o = overrides[p.id];
-    return o && new Date(o.updatedAt) >= new Date(p.updatedAt) ? o : p;
-  }), [data.projects, overrides]);
+  // Projects older than the dashboard's newest page, loaded on demand.
+  const [older, setOlder] = useState<ProjectData[]>([]);
+  const [olderCursor, setOlderCursor] = useState<string | null | undefined>(undefined);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [searchHits, setSearchHits] = useState<ProjectData[] | null>(null);
+  const projects = useMemo(() => {
+    const seen = new Set<string>();
+    return [...data.projects, ...older]
+      .filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)))
+      .map((p) => {
+        const o = overrides[p.id];
+        return o && new Date(o.updatedAt) >= new Date(p.updatedAt) ? o : p;
+      });
+  }, [data.projects, older, overrides]);
   const [selectedId, setSelectedId] = useState<string>(initialProjectId || '');
   const [projectQuery, setProjectQuery] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -248,6 +258,52 @@ export function StudioView({ data, onRefresh, onGoToSettings, onGoToBilling, ini
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const nextCursor = olderCursor === undefined ? data.projectsCursor : olderCursor;
+  const loadOlder = async () => {
+    if (!nextCursor || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const res = await api<{ projects: ProjectData[]; nextCursor: string | null }>(`/api/projects?cursor=${encodeURIComponent(nextCursor)}`);
+      setOlder((prev) => [...prev, ...res.projects]);
+      setOlderCursor(res.nextCursor);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  // With more projects than the dashboard carries, the filter searches them all.
+  useEffect(() => {
+    const q = projectQuery.trim();
+    if (!q || !data.projectsCursor) {
+      const t = setTimeout(() => setSearchHits(null), 0);
+      return () => clearTimeout(t);
+    }
+    const ctrl = new AbortController();
+    const t = setTimeout(async () => {
+      try {
+        const res = await api<{ projects: ProjectData[] }>(`/api/projects?limit=50&q=${encodeURIComponent(q)}`, { signal: ctrl.signal });
+        setSearchHits(res.projects);
+      } catch {
+        /* keep the local filter */
+      }
+    }, 250);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
+  }, [projectQuery, data.projectsCursor]);
+
+  // Opened on a project that isn't in the loaded list (command menu, Review).
+  useEffect(() => {
+    if (!initialProjectId || data.projects.some((p) => p.id === initialProjectId)) return;
+    api<{ project: ProjectData }>(`/api/projects/${initialProjectId}`)
+      .then((res) => setOlder((prev) => (prev.some((p) => p.id === res.project.id) ? prev : [...prev, res.project])))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const renameProject = async () => {
     if (!selected || titleDraft === null) return;
     const next = titleDraft.trim();
@@ -331,7 +387,10 @@ export function StudioView({ data, onRefresh, onGoToSettings, onGoToBilling, ini
   };
 
   const visibleTrending = vibe === 'all' ? trending : trending.filter((v) => v.vibe === vibe);
-  const listed = projectQuery.trim() ? projects.filter((p) => p.title.toLowerCase().includes(projectQuery.trim().toLowerCase())) : projects;
+  const listed = !projectQuery.trim()
+    ? projects
+    : (searchHits ?? projects.filter((p) => p.title.toLowerCase().includes(projectQuery.trim().toLowerCase())))
+        .map((p) => projects.find((x) => x.id === p.id) ?? p);
   const clips = (selected?.clips || []).filter((c) => clipFilter === 'all' || c.status !== 'rejected');
   const rejectedCount = (selected?.clips || []).filter((c) => c.status === 'rejected').length;
 
@@ -592,8 +651,8 @@ export function StudioView({ data, onRefresh, onGoToSettings, onGoToBilling, ini
       ) : (
         <div className="projects-layout">
           <nav className="panel-card project-list" aria-label="Projects">
-            <h2 className="eyebrow" style={{ marginBottom: '0.5rem' }}>Projects · {projects.length}</h2>
-            {projects.length > 4 && (
+            <h2 className="eyebrow" style={{ marginBottom: '0.5rem' }}>Projects · {data.stats.projects}</h2>
+            {data.stats.projects > 4 && (
               <div className="list-search">
                 <Search />
                 <input value={projectQuery} onChange={(e) => setProjectQuery(e.target.value)} placeholder="Filter projects" aria-label="Filter projects" />
@@ -604,7 +663,8 @@ export function StudioView({ data, onRefresh, onGoToSettings, onGoToBilling, ini
               {listed.length === 0 && <li className="text-subtle" style={{ fontSize: '0.75rem', padding: '0.5rem' }}>No match.</li>}
               {listed.map((p) => (
                 <li key={p.id}>
-                  <button type="button" className={`project-item ${selected?.id === p.id ? 'active' : ''}`} onClick={() => setSelectedId(p.id)} aria-current={selected?.id === p.id}>
+                  <button type="button" className={`project-item ${selected?.id === p.id ? 'active' : ''}`} aria-current={selected?.id === p.id}
+                    onClick={() => { if (!projects.some((x) => x.id === p.id)) setOlder((prev) => [...prev, p]); setSelectedId(p.id); }}>
                     <span className="truncate" style={{ fontWeight: 600, fontSize: '0.8rem' }}>{p.title}</span>
                     <span className="text-subtle" style={{ fontSize: '0.7rem', display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
                       {PROCESSING.has(p.status) && <RefreshCw size={10} className="animate-spin" />}
@@ -615,6 +675,11 @@ export function StudioView({ data, onRefresh, onGoToSettings, onGoToBilling, ini
                 </li>
               ))}
             </ul>
+            {!projectQuery.trim() && nextCursor && (
+              <button type="button" className="btn btn-ghost btn-sm" style={{ width: '100%', marginTop: '0.4rem' }} onClick={loadOlder} disabled={loadingOlder}>
+                {loadingOlder ? <RefreshCw size={12} className="animate-spin" /> : <ChevronDown size={12} />} Load older projects
+              </button>
+            )}
           </nav>
 
           {selected && (
