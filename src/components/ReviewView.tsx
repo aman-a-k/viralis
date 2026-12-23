@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { CheckCircle, XCircle, Inbox, Lightbulb, RefreshCw, Clock, CheckCheck, Keyboard } from 'lucide-react';
+import { CheckCircle, XCircle, Inbox, Lightbulb, RefreshCw, Clock, CheckCheck, Keyboard, Copy, Trash2 } from 'lucide-react';
 import type { ApprovalItem, DashboardData } from '@/types';
 import { api, errorMessage, fmtTime } from '@/lib/client';
 
@@ -128,6 +128,50 @@ export function ReviewView({ data, onRefresh }: Props) {
       </div>
     );
 
+  const scriptCard = (item: ApprovalItem, footer: React.ReactNode) => {
+              const tags = parse<string[]>(item.seoTags, []);
+              const scenes = parse<{ spokenText?: string; bRollPrompt?: string }[]>(item.visualPrompts, []);
+              return (
+                <article key={item.id} className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                  <h3 style={{ fontSize: '0.95rem', fontWeight: 650 }}>{item.seoTitle || item.topic}</h3>
+                  <p className="text-subtle" style={{ fontSize: '0.72rem' }}>Topic: {item.topic}</p>
+                  <p className="quote-box" style={{ whiteSpace: 'pre-wrap' }}>{item.script}</p>
+                  {scenes.length > 0 && (
+                    <details>
+                      <summary className="text-subtle" style={{ fontSize: '0.75rem', cursor: 'pointer' }}>Shot list ({scenes.length})</summary>
+                      <ol style={{ paddingLeft: '1.2rem', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '0.3rem', marginTop: '0.4rem' }}>
+                        {scenes.map((s, i) => <li key={i}>{s.spokenText}{s.bRollPrompt && <span className="text-subtle"> — show: {s.bRollPrompt}</span>}</li>)}
+                      </ol>
+                    </details>
+                  )}
+                  {tags.length > 0 && <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>{tags.map((t) => <span key={t} className="badge badge-neutral">#{t}</span>)}</div>}
+                  {footer}
+                </article>
+              );
+  };
+
+  const copyScript = async (item: ApprovalItem) => {
+    try {
+      await navigator.clipboard.writeText(item.script);
+      toast.success('Script copied.');
+    } catch {
+      toast.error('Couldn’t copy — your browser blocked clipboard access.');
+    }
+  };
+
+  const removeScript = async (item: ApprovalItem) => {
+    if (!window.confirm('Delete this saved script?')) return;
+    setBusy(item.id);
+    try {
+      await api('/api/approval', { method: 'DELETE', body: { id: item.id } });
+      onRefresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy('');
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div className="segmented-control" role="tablist" aria-label="Review" style={{ alignSelf: 'flex-start' }}>
@@ -216,28 +260,18 @@ export function ReviewView({ data, onRefresh }: Props) {
           {ideaItems.length === 0 ? (
             <section className="panel empty-state"><Lightbulb size={22} /><p className="text-muted" style={{ fontSize: '0.8125rem' }}>No script ideas waiting.</p></section>
           ) : (
-            ideaItems.map((item) => {
-              const tags = parse<string[]>(item.seoTags, []);
-              const scenes = parse<{ spokenText?: string; bRollPrompt?: string }[]>(item.visualPrompts, []);
-              return (
-                <article key={item.id} className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                  <h3 style={{ fontSize: '0.95rem', fontWeight: 650 }}>{item.seoTitle || item.topic}</h3>
-                  <p className="text-subtle" style={{ fontSize: '0.72rem' }}>Topic: {item.topic}</p>
-                  <p className="quote-box" style={{ whiteSpace: 'pre-wrap' }}>{item.script}</p>
-                  {scenes.length > 0 && (
-                    <details>
-                      <summary className="text-subtle" style={{ fontSize: '0.75rem', cursor: 'pointer' }}>Shot list ({scenes.length})</summary>
-                      <ol style={{ paddingLeft: '1.2rem', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '0.3rem', marginTop: '0.4rem' }}>
-                        {scenes.map((s, i) => <li key={i}>{s.spokenText}{s.bRollPrompt && <span className="text-subtle"> — show: {s.bRollPrompt}</span>}</li>)}
-                      </ol>
-                    </details>
-                  )}
-                  {tags.length > 0 && <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>{tags.map((t) => <span key={t} className="badge badge-neutral">#{t}</span>)}</div>}
-                  {actions(item, 'Keep')}
-                </article>
-              );
-            })
+            ideaItems.map((item) => scriptCard(item, actions(item, 'Keep')))
           )}
+          {data.savedScripts.length > 0 && (
+            <>
+              <h2 className="section-title" style={{ marginTop: '0.75rem' }}>Saved scripts ({data.savedScripts.length})</h2>
+              {data.savedScripts.map((item) => scriptCard(item, (
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => copyScript(item)}><Copy size={13} /> Copy script</button>
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={busy === item.id} onClick={() => removeScript(item)}><Trash2 size={13} /> Delete</button>
+                </div>
+              )))}
+            </>)}
         </>
       )}
     </div>

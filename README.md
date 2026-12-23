@@ -45,8 +45,21 @@ npm run dev
 
 In development, "Developer sign-in" creates a local verified account, and
 emails (verification, password reset) are printed to the server log instead of
-sent. Video upload and export need the worker (see `worker/README.md`);
-without it you can still paste a transcript to try clip finding and editing.
+sent.
+
+Uploads and exports work locally too, without a cloud account: recordings are
+kept in `.data/media`, and the media worker runs next to the app.
+
+```bash
+brew install ffmpeg-full yt-dlp whisper-cpp     # macOS
+# In .env.local:
+#   RENDER_WORKER_URL="http://localhost:8080"
+#   RENDER_WORKER_SECRET="<any long random text>"
+#   WHISPER_MODEL="/path/to/ggml-base-q5_1.bin"
+npm run worker                                  # in a second terminal
+```
+
+`npm run worker` says what's missing if a tool or setting isn't there.
 
 ### Tests
 
@@ -76,8 +89,11 @@ Postgres, the production build and a dependency audit on every push.
 4. **App on Vercel** — set the variables in `.env.example`: at minimum
    `NEXTAUTH_SECRET`, `NEXTAUTH_URL`, `APP_URL`, `ENCRYPTION_KEY`,
    `GEMINI_API_KEY`, `CRON_SECRET`, `ADMIN_EMAILS`.
-5. **Email** — verify your domain in Resend; set `RESEND_API_KEY`, `EMAIL_FROM`,
-   `SUPPORT_EMAIL`. Without it, sign-up works but verification emails can't be sent.
+5. **Email** — either a normal mailbox over SMTP (`SMTP_HOST`, `SMTP_USER`,
+   `SMTP_PASS`; Gmail works with an app password) or Resend with a verified
+   domain (`RESEND_API_KEY`, `EMAIL_FROM`). Also set `SUPPORT_EMAIL`. Without
+   either, password reset, verification, email change and invites are off.
+   Check it with **Admin → Send test email**.
 6. **Payments** — in Razorpay create a monthly plan for each paid plan in
    `src/lib/plans.ts` (Creator: ₹999), set `RAZORPAY_KEY_ID`,
    `RAZORPAY_KEY_SECRET`, `RAZORPAY_PLAN_CREATOR`, and add a webhook to
@@ -95,6 +111,18 @@ The daily cron (`vercel.json` → `/api/cron/daily`) recovers stuck jobs, releas
 stale usage reservations, deletes media past retention, reconciles
 subscriptions with Razorpay, and syncs YouTube stats.
 
+### Accounts and sign-in
+
+- Email + password (10+ characters, common passwords refused, bcrypt) and,
+  when `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` are set, Google. Google links
+  to an existing account with the same address.
+- Changing or resetting a password signs out every other device; Settings →
+  Your account also has "Sign out everywhere", email change and recent activity.
+- Repeated failed sign-ins are blocked for 15 minutes per email and per IP.
+- **Platform admin** needs a place in `ADMIN_EMAILS` *and* a verified email.
+  Before email delivery is set up, verify your own account once with
+  `vercel env run -e production -- node scripts/verify-user.mjs you@example.com`.
+
 ### Upgrading an existing deployment
 
 The `20261011120000_workspaces_jobs_billing` migration moves all existing data
@@ -107,7 +135,7 @@ new job queue.
 
 ## Operating
 
-- **Admin view** (accounts in `ADMIN_EMAILS`): configuration check, queue depth,
+- **Admin view** (verified accounts in `ADMIN_EMAILS`): configuration check, queue depth,
   worker liveness, failures with one-click retry, subscriptions, usage and the
   audit trail. Admin workspaces aren't metered.
 - **Health**: `GET /api/health` (database) and the worker's `GET /health`.
@@ -120,7 +148,7 @@ new job queue.
 - [ ] Private Blob store connected; an upload → export → download works
 - [ ] Worker deployed (always-on instance); Admin shows it claiming jobs
 - [ ] Captions checked on a real Hindi/Kannada recording
-- [ ] Resend domain verified; verification and reset emails arrive
+- [ ] Email delivery set up; verification and reset emails arrive
 - [ ] Razorpay test-mode subscribe → webhook → plan active → cancel works; then live keys
 - [ ] Google OAuth consent screen verified for YouTube scopes (or users added as testers)
 - [ ] Legal pages reviewed (`/terms`, `/privacy`, `/refunds`, `/content-policy`, `/contact`)

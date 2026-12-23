@@ -29,26 +29,36 @@ export function isPlatformAdminEmail(email: string | null | undefined): boolean 
   return admins.includes(email.toLowerCase());
 }
 
+/** Platform admin: listed in ADMIN_EMAILS *and* proven to own that address. */
+export function isPlatformAdminUser(user: { email: string | null; emailVerified: Date | null } | null | undefined): boolean {
+  return !!user?.emailVerified && isPlatformAdminEmail(user.email);
+}
+
+/**
+ * Data from before workspaces existed lives in 'ws_legacy'. If no account
+ * existed at upgrade time it has no members; the first platform admin becomes
+ * its owner. Requires a verified address: typing an admin's email into the
+ * sign-up form must not hand over that data.
+ */
+export async function claimLegacyWorkspace(userId: string): Promise<string | null> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, emailVerified: true } });
+  if (!isPlatformAdminUser(user)) return null;
+  const legacy = await prisma.workspace.findUnique({ where: { id: 'ws_legacy' }, select: { id: true, _count: { select: { memberships: true } } } });
+  if (!legacy || legacy._count.memberships > 0) return null;
+  await prisma.membership.create({ data: { workspaceId: legacy.id, userId, role: 'owner' } });
+  await prisma.settings.upsert({ where: { workspaceId: legacy.id }, update: {}, create: { workspaceId: legacy.id } });
+  return legacy.id;
+}
+
 /**
  * Every new account gets its own workspace (owner role) with default
  * settings. Safe to call repeatedly: returns the existing first membership.
  */
 export async function ensurePersonalWorkspace(userId: string, displayName?: string | null) {
+  const legacy = await claimLegacyWorkspace(userId);
+  if (legacy) return legacy;
   const existing = await prisma.membership.findFirst({ where: { userId }, orderBy: { createdAt: 'asc' } });
   if (existing) return existing.workspaceId;
-
-  // Data from before workspaces existed lives in 'ws_legacy'. If no account
-  // existed at upgrade time it has no members; the first platform admin to
-  // sign up becomes its owner instead of starting from an empty workspace.
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
-  if (isPlatformAdminEmail(user?.email)) {
-    const legacy = await prisma.workspace.findUnique({ where: { id: 'ws_legacy' }, select: { id: true, _count: { select: { memberships: true } } } });
-    if (legacy && legacy._count.memberships === 0) {
-      await prisma.membership.create({ data: { workspaceId: legacy.id, userId, role: 'owner' } });
-      await prisma.settings.upsert({ where: { workspaceId: legacy.id }, update: {}, create: { workspaceId: legacy.id } });
-      return legacy.id;
-    }
-  }
 
   const name = displayName?.trim() ? `${displayName.trim().split(/\s+/)[0]}'s workspace` : 'My workspace';
   const ws = await prisma.workspace.create({
@@ -69,14 +79,15 @@ export async function ensurePersonalWorkspace(userId: string, displayName?: stri
  */
 export async function getWorkspaceContext(): Promise<WorkspaceContext | null> {
   const session = await getServerSession(authOptions);
-  const userId = (session?.user as { id?: string } | undefined)?.id;
+  const { id: userId, v: version = 0 } = (session?.user ?? {}) as { id?: string; v?: number };
   if (!userId) return null;
 
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, email: true, name: true, emailVerified: true },
+    select: { id: true, email: true, name: true, emailVerified: true, sessionVersion: true },
   });
-  if (!user) return null; // account deleted while the JWT was still valid
+  // Account deleted, or signed out everywhere, while the JWT was still valid.
+  if (!user || user.sessionVersion !== version) return null;
 
   let memberships = await prisma.membership.findMany({
     where: { userId },
@@ -103,13 +114,12 @@ export async function getWorkspaceContext(): Promise<WorkspaceContext | null> {
   return {
     userId,
     email: user.email,
-    // Verification can only be required once email can actually be sent;
-    // platform admins are trusted.
-    emailVerified: !!user.emailVerified || isPlatformAdminEmail(user.email) || !emailConfigured(),
+    // Verification can only be required once email can actually be sent.
+    emailVerified: !!user.emailVerified || !emailConfigured(),
     workspaceId: active.workspaceId,
     workspaceName: active.workspace.name,
     role: (active.role as Role) || 'member',
-    isPlatformAdmin: isPlatformAdminEmail(user.email),
+    isPlatformAdmin: isPlatformAdminUser(user),
   };
 }
 

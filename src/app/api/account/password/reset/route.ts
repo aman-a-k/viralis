@@ -1,22 +1,28 @@
 import { NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import { consumeToken } from '@/lib/authTokens';
 import { audit } from '@/lib/workspace';
-import { clientIp } from '@/lib/http';
+import { clientIp, errorResponse, badRequest, HttpError } from '@/lib/http';
+import { hitRateLimit } from '@/lib/rateLimit';
+import { passwordProblem } from '@/lib/password';
+import { markEmailVerified, setPassword, notifySecurityChange } from '@/services/accounts';
 
 export async function POST(req: Request) {
-  const { token, password } = await req.json().catch(() => ({}));
-  if (typeof password !== 'string' || password.length < 10 || password.length > 200) {
-    return NextResponse.json({ success: false, error: 'Use a password of at least 10 characters.' }, { status: 400 });
+  try {
+    const { token, password } = await req.json().catch(() => ({}));
+    const problem = passwordProblem(password);
+    if (problem) throw badRequest(problem);
+    if (await hitRateLimit(`reset-use:${clientIp(req)}`, 20)) throw new HttpError(429, 'Too many attempts. Wait 15 minutes and try again.');
+    const used = await consumeToken(String(token || ''), 'reset_password');
+    if (!used) throw badRequest('This reset link is invalid or has expired. Request a new one.');
+    const user = await setPassword(used.userId, password);
+    // Following the emailed link proves ownership of the address.
+    await markEmailVerified(used.userId);
+    if (user.email) await prisma.loginAttempt.deleteMany({ where: { key: `email:${user.email}`, success: false } }).catch(() => {});
+    await audit({ userId: used.userId }, 'account.password_reset', undefined, clientIp(req));
+    await notifySecurityChange(user.email, 'your password was reset');
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    return errorResponse(error, 'Could not reset the password. Try again.', 'api/account/password/reset');
   }
-  const userId = await consumeToken(String(token || ''), 'reset_password');
-  if (!userId) {
-    return NextResponse.json({ success: false, error: 'This reset link is invalid or has expired. Request a new one.' }, { status: 400 });
-  }
-  // Following the emailed link proves ownership of the address.
-  const user = await prisma.user.update({ where: { id: userId }, data: { passwordHash: await bcrypt.hash(password, 12), emailVerified: new Date() } });
-  if (user.email) await prisma.loginAttempt.deleteMany({ where: { key: `email:${user.email}`, success: false } }).catch(() => {});
-  await audit({ userId }, 'account.password_reset', undefined, clientIp(req));
-  return NextResponse.json({ success: true });
 }

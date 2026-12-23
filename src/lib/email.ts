@@ -1,14 +1,26 @@
+import nodemailer from 'nodemailer';
+
 /**
- * Transactional email via Resend (https://resend.com) — set RESEND_API_KEY
- * and EMAIL_FROM (an address on a domain verified in Resend).
+ * Transactional email, through either:
+ *   - any mailbox over SMTP (SMTP_HOST, SMTP_USER, SMTP_PASS) — e.g. Gmail
+ *     with an app password; needs no domain of your own, or
+ *   - Resend (RESEND_API_KEY + EMAIL_FROM on a domain verified there).
+ * SMTP is used when both are set.
  *
  * Without a key, development logs the message (so links can be clicked from
  * the terminal) and production refuses, so a missing setup can't silently
  * swallow password-reset emails.
  */
 export function emailConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+  return smtpConfigured() || Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
 }
+
+function smtpConfigured(): boolean {
+  return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+}
+
+/** Who emails come from; over SMTP the mailbox itself is the default. */
+const sender = () => process.env.EMAIL_FROM || `Viralis <${process.env.SMTP_USER}>`;
 
 export function appUrl(): string {
   return (process.env.APP_URL || process.env.NEXTAUTH_URL || 'http://localhost:3000').replace(/\/$/, '');
@@ -16,7 +28,7 @@ export function appUrl(): string {
 
 /** The monitored support address (SUPPORT_EMAIL, else the sending address), or null when neither is set. */
 export function supportEmail(): string | null {
-  return process.env.SUPPORT_EMAIL?.trim() || process.env.EMAIL_FROM?.replace(/^.*<|>.*$/g, '').trim() || null;
+  return process.env.SUPPORT_EMAIL?.trim() || process.env.EMAIL_FROM?.replace(/^.*<|>.*$/g, '').trim() || (smtpConfigured() ? process.env.SMTP_USER! : null);
 }
 
 const escape = (s: string) =>
@@ -38,16 +50,31 @@ ${cta ? `<p style="margin:28px 0"><a href="${escape(cta.url)}" style="background
 export async function sendEmail(to: string, subject: string, heading: string, bodyHtml: string, cta?: { label: string; url: string }) {
   if (!emailConfigured()) {
     if (process.env.NODE_ENV === 'production') {
-      throw new Error('Email delivery is not configured (RESEND_API_KEY / EMAIL_FROM).');
+      throw new Error('Email delivery is not configured (SMTP_* or RESEND_API_KEY / EMAIL_FROM).');
     }
     console.log(`\n[email:dev] To: ${to}\nSubject: ${subject}\n${cta ? `${cta.label}: ${cta.url}\n` : ''}`);
+    return;
+  }
+  if (smtpConfigured()) {
+    const port = Number(process.env.SMTP_PORT) || 465;
+    const transport = nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port,
+      secure: port === 465,
+      requireTLS: port !== 465,
+      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 15_000,
+    });
+    await transport.sendMail({ from: sender(), to, subject, html: layout(heading, bodyHtml, cta), ...(supportEmail() ? { replyTo: supportEmail()! } : {}) });
     return;
   }
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      from: process.env.EMAIL_FROM,
+      from: sender(),
       to: [to],
       subject,
       html: layout(heading, bodyHtml, cta),

@@ -10,6 +10,7 @@ import { getConnection, platformOAuthConfigured } from '@/services/youtubeConnec
 import { emailConfigured } from '@/lib/email';
 import { billingConfigured } from '@/services/billing';
 import { blobAccess, storageConfigured } from '@/lib/storage';
+import { localMediaEnabled } from '@/lib/localMedia';
 import { workerConfigured } from '@/lib/jobs';
 
 export async function GET() {
@@ -17,10 +18,12 @@ export async function GET() {
     const ctx = await requireWorkspace();
     const ws = ctx.workspaceId;
 
-    const [settings, trends, approvalQueue, projects, counts, connection, workspace] = await Promise.all([
+    const [settings, trends, approvalQueue, savedScripts, projects, counts, connection, workspace] = await Promise.all([
       prisma.settings.findUnique({ where: { workspaceId: ws } }),
       prisma.trend.findMany({ where: { workspaceId: ws }, orderBy: { createdAt: 'desc' }, take: 30 }),
       prisma.approvalQueue.findMany({ where: { workspaceId: ws, status: 'pending' }, orderBy: { createdAt: 'desc' }, take: 100 }),
+      // Script ideas the customer kept (entries without a clip).
+      prisma.approvalQueue.findMany({ where: { workspaceId: ws, status: 'approved', clipId: null }, orderBy: { createdAt: 'desc' }, take: 50 }),
       // Transcripts (often 100KB+) are never needed by the dashboard.
       prisma.project.findMany({
         where: { workspaceId: ws },
@@ -99,6 +102,7 @@ export async function GET() {
           billing: billingConfigured(),
           email: emailConfigured(),
           storageAccess: blobAccess(),
+          localUploads: localMediaEnabled(),
           // Uploads need Blob storage + the media worker; exporting video needs the worker.
           uploads: storageConfigured() && workerConfigured(),
           videoExport: workerConfigured(),
@@ -115,6 +119,7 @@ export async function GET() {
         },
         trends,
         approvalQueue,
+        savedScripts,
       },
     });
   } catch (error) {

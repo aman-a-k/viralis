@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import type { ClipData, DashboardData, ProjectData } from '@/types';
 import { api, errorMessage, fmtTime, fmtViews, fmtDate, readMediaDuration, LANGUAGES, clipCountLabel } from '@/lib/client';
+import { uploadLocally } from '@/lib/localUpload';
 import { ClipCard } from './ClipCard';
 import { ClipEditor } from './ClipEditor';
 
@@ -146,9 +147,9 @@ export function StudioView({ data, onRefresh, onGoToSettings, onGoToBilling, ini
     setBusy(true);
     setProgress(0);
     try {
-      const { upload } = await import('@vercel/blob/client');
       const safe = file.name.normalize('NFKD').replace(/[^\w.-]+/g, '_').slice(-80) || 'recording.mp4';
-      const blob = await upload(`ws/${data.workspace.id}/sources/${safe}`, file, {
+      const target = `ws/${data.workspace.id}/sources/${safe}`;
+      const blob = data.capabilities.localUploads ? await uploadLocally(target, file, setProgress) : await (await import('@vercel/blob/client')).upload(target, file, {
         access: data.capabilities.storageAccess,
         handleUploadUrl: '/api/repurpose/upload-token',
         multipart: file.size > 50 * 1024 * 1024,

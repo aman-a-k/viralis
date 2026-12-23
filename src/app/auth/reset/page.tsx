@@ -3,6 +3,8 @@
 import React, { Suspense, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { AuthCard } from '@/components/AuthCard';
+import { api, errorMessage } from '@/lib/client';
+import { PasswordField } from '@/components/PasswordField';
 
 function ResetForm() {
   const token = useSearchParams().get('token') || '';
@@ -17,31 +19,28 @@ function ResetForm() {
     if (password !== confirm) return setError('The passwords don’t match.');
     setBusy(true);
     setError('');
-    const res = await fetch('/api/account/password/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, password }) });
-    const data = await res.json().catch(() => ({}));
-    setBusy(false);
-    if (data.success) setDone(true);
-    else setError(data.error || 'Could not reset the password.');
+    try {
+      await api('/api/account/password/reset', { body: { token, password } });
+      setDone(true);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (done) {
     return (
       <>
-        <p className="text-muted" role="status" style={{ fontSize: '0.875rem' }}>Your password was changed.</p>
+        <p className="text-muted" role="status" style={{ fontSize: '0.875rem' }}>Your password was changed, and every device was signed out.</p>
         <a href="/auth/signin" className="btn btn-primary">Sign in</a>
       </>
     );
   }
   return (
     <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-      <div className="form-group">
-        <label className="form-label" htmlFor="pw">New password</label>
-        <input id="pw" type="password" required minLength={10} autoComplete="new-password" className="input-field" value={password} onChange={(e) => setPassword(e.target.value)} />
-      </div>
-      <div className="form-group">
-        <label className="form-label" htmlFor="pw2">Repeat it</label>
-        <input id="pw2" type="password" required minLength={10} autoComplete="new-password" className="input-field" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
-      </div>
+      <PasswordField id="pw" label="New password" autoComplete="new-password" meter value={password} onChange={setPassword} />
+      <PasswordField id="pw2" label="Repeat it" autoComplete="new-password" value={confirm} onChange={setConfirm} />
       {error && <p className="inline-error" role="alert">{error}</p>}
       <button type="submit" className="btn btn-primary" disabled={busy || !token}>Save new password</button>
       {!token && <p className="inline-error">This link is missing its token. Request a new one.</p>}

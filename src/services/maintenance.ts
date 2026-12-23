@@ -5,7 +5,7 @@ import { PLANS } from '../lib/plans';
 import { getEntitlement } from '../lib/usage';
 import { isPlatformAdminEmail } from '../lib/workspace';
 import { pruneLoginAttempts } from '../lib/rateLimit';
-import { sweepAbandonedJobs, runAnalysisSlice } from './pipeline';
+import { sweepAbandonedJobs, failStuckJobs, runAnalysisSlice } from './pipeline';
 import { syncAllWorkspaces } from './youtubeStats';
 import { reconcileSubscriptions } from './billing';
 
@@ -85,6 +85,7 @@ export async function runDailyMaintenance() {
     }
   };
   await step('abandonedJobs', sweepAbandonedJobs);
+  await step('stuckJobs', failStuckJobs);
   await step('analysis', async () => {
     let n = 0;
     while (n < 5 && (await runAnalysisSlice({ budgetMs: 25_000 }))) n++;

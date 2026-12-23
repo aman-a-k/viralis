@@ -123,14 +123,15 @@ export default function App() {
 
   // One-time messages carried in the URL (OAuth/verification redirects).
   useEffect(() => {
-    if (authStatus !== 'authenticated') return;
+    if (authStatus === 'loading') return; // emailed links are often opened signed out
     const q = new URLSearchParams(window.location.search);
     const t = q.get('tab') as Tab | null;
     if (q.get('success') === 'youtube_connected') toast.success('YouTube connected.');
     const err = q.get('error');
     if (err && OAUTH_MESSAGES[err]) toast.error(OAUTH_MESSAGES[err], { duration: 9000 });
     if (q.get('verify') === 'ok') toast.success('Email confirmed — you’re all set.');
-    if (q.get('verify') === 'invalid') toast.error('That confirmation link is invalid or expired. Resend it from Settings.');
+    if (q.get('verify') === 'email_changed') toast.success('Your email was changed. Use the new one to sign in.');
+    if (q.get('verify') === 'invalid') toast.error('That confirmation link is invalid or expired. Send a new one from Settings.');
     if (q.toString()) window.history.replaceState(null, '', t && TABS.includes(t) ? `/?tab=${t}` : '/');
   }, [authStatus]);
 

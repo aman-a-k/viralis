@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { RefreshCw, CheckCircle2, XCircle } from 'lucide-react';
+import { RefreshCw, CheckCircle2, XCircle, Mail } from 'lucide-react';
 import { api, errorMessage } from '@/lib/client';
 
 interface Overview {
@@ -41,13 +41,22 @@ export function AdminView() {
     }
   };
 
+  const testEmail = async () => {
+    try {
+      toast.success((await api<{ message: string }>('/api/admin/test-email', { method: 'POST', body: {} })).message);
+    } catch (err) {
+      toast.error(errorMessage(err), { duration: 9000 });
+    }
+  };
+
   if (!o) return <div className="panel empty-state"><RefreshCw className="animate-spin" size={20} aria-label="Loading" /></div>;
   const queued = o.queue.filter((q) => q.status === 'queued').reduce((n, q) => n + q.count, 0);
   const running = o.queue.filter((q) => q.status === 'running').reduce((n, q) => n + q.count, 0);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.4rem' }}>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={testEmail}><Mail size={13} /> Send test email</button>
         <button type="button" className="btn btn-secondary btn-sm" onClick={load}><RefreshCw size={13} /> Refresh</button>
       </div>
 

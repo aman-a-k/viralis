@@ -7,6 +7,9 @@ import { useSearchParams } from "next/navigation";
 import toast from "react-hot-toast";
 import { ArrowRight, Check, Loader2 } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
+import { PasswordField } from "@/components/PasswordField";
+import { passwordProblem } from "@/lib/password";
+import { safeRedirectPath } from "@/lib/safeRedirect";
 
 interface Props {
   devLoginAvailable: boolean;
@@ -16,7 +19,7 @@ interface Props {
 
 export function SignInForm({ devLoginAvailable, googleLoginAvailable, signupOpen }: Props) {
   const searchParams = useSearchParams();
-  const callbackUrl = searchParams.get("callbackUrl") || "/";
+  const callbackUrl = safeRedirectPath(searchParams.get("callbackUrl"), typeof window === "undefined" ? "http://localhost" : window.location.origin);
 
   const [mode, setMode] = useState<"signin" | "signup">(searchParams.get("mode") === "signup" ? "signup" : "signin");
   const [acceptTerms, setAcceptTerms] = useState(false);
@@ -24,13 +27,14 @@ export function SignInForm({ devLoginAvailable, googleLoginAvailable, signupOpen
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState("");
 
   // NextAuth redirects back here with ?error=AccessDenied when the signIn
   // callback rejects a Google account that isn't allowed to join.
   const authError = searchParams.get("error");
   React.useEffect(() => {
     if (authError === "AccessDenied") {
-      toast.error("Sign-up is invite-only right now.", { id: "auth-error" });
+      toast.error("That Google account can’t be used here. Sign-up may be invite-only, or its email isn’t verified with Google.", { id: "auth-error", duration: 8000 });
     } else if (authError === "OAuthAccountNotLinked") {
       toast.error("This email already has a password account. Sign in with your password.", { id: "auth-error", duration: 8000 });
     } else if (authError) {
@@ -40,13 +44,12 @@ export function SignInForm({ devLoginAvailable, googleLoginAvailable, signupOpen
 
   const finish = (res: { error?: string | null; ok?: boolean } | undefined) => {
     if (res?.error) {
-      toast.error(
+      setFormError(
         res.error === "CredentialsSignin"
-          ? "Invalid email or password."
+          ? "That email and password don’t match an account."
           : res.error === "TooManyAttempts"
             ? "Too many failed attempts. Wait 15 minutes, or reset your password."
-            : "Sign-in failed. Please try again.",
-        { duration: 7000 }
+            : "Sign-in failed. Please try again."
       );
       return false;
     }
@@ -59,6 +62,7 @@ export function SignInForm({ devLoginAvailable, googleLoginAvailable, signupOpen
     e.preventDefault();
     if (busy) return;
     setBusy(true);
+    setFormError("");
     try {
       if (mode === "signup") {
         const res = await fetch("/api/auth/register", {
@@ -68,7 +72,7 @@ export function SignInForm({ devLoginAvailable, googleLoginAvailable, signupOpen
         });
         const data = await res.json();
         if (!data.success) {
-          toast.error(data.error || "Could not create account.");
+          setFormError(data.error || "Could not create account.");
           return;
         }
         toast.success(data.emailSent === false ? "Account created." : `Account created — we sent a confirmation link to ${email}.`, { duration: 7000 });
@@ -76,7 +80,7 @@ export function SignInForm({ devLoginAvailable, googleLoginAvailable, signupOpen
       const res = await signIn("credentials", { email, password, redirect: false });
       finish(res ?? undefined);
     } catch {
-      toast.error("Something went wrong. Please try again.");
+      setFormError("We couldn’t reach the server. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
@@ -159,20 +163,9 @@ export function SignInForm({ devLoginAvailable, googleLoginAvailable, signupOpen
                 autoComplete="email"
               />
             </div>
-            <div className="form-group">
-              <label className="form-label" htmlFor="password">Password</label>
-              <input
-                id="password"
-                type="password"
-                required
-                minLength={mode === "signup" ? 10 : undefined}
-                className="input-field"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === "signup" ? "At least 10 characters" : ""}
-                autoComplete={mode === "signin" ? "current-password" : "new-password"}
-              />
-            </div>
+            <PasswordField id="password" label="Password" autoComplete={mode === "signin" ? "current-password" : "new-password"} meter={mode === "signup"} email={email} value={password} onChange={setPassword} />
+
+            {formError && <p className="inline-error" role="alert">{formError}</p>}
 
             {mode === "signin" && (
               <a href="/auth/forgot" className="link" style={{ fontSize: "0.75rem", alignSelf: "flex-end" }}>Forgot password?</a>
@@ -183,7 +176,7 @@ export function SignInForm({ devLoginAvailable, googleLoginAvailable, signupOpen
                 <span>I agree to the <a className="link" href="/terms" target="_blank">Terms</a> and <a className="link" href="/privacy" target="_blank">Privacy Policy</a>.</span>
               </label>
             )}
-            <button type="submit" className="btn btn-primary" disabled={busy || (mode === "signup" && !acceptTerms)} style={{ width: "100%", marginTop: "0.25rem" }}>
+            <button type="submit" className="btn btn-primary" disabled={busy || (mode === "signup" && (!acceptTerms || !!passwordProblem(password, email)))} style={{ width: "100%", marginTop: "0.25rem" }}>
               {busy ? <Loader2 size={15} className="animate-spin" /> : <ArrowRight size={15} />}
               {mode === "signin" ? "Sign in" : "Create account"}
             </button>
@@ -215,7 +208,7 @@ export function SignInForm({ devLoginAvailable, googleLoginAvailable, signupOpen
             {mode === "signin" ? "Don't have an account? " : "Already have an account? "}
             <button
               type="button"
-              onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
+              onClick={() => { setMode(mode === "signin" ? "signup" : "signin"); setFormError(""); }}
               style={{ background: "none", border: "none", color: "var(--foreground)", fontWeight: 600, cursor: "pointer", padding: 0 }}
             >
               {mode === "signin" ? "Sign up" : "Sign in"}

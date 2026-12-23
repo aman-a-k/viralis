@@ -3,9 +3,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
 import { signOut } from 'next-auth/react';
-import { Save, RefreshCw, Link2, Unlink, Mail, Trash2, Download, UserPlus, KeyRound, Check, Palette, MonitorPlay, Users, UserCircle } from 'lucide-react';
+import { Save, RefreshCw, Link2, Unlink, Mail, Trash2, Download, UserPlus, Check, Palette, MonitorPlay, Users, UserCircle } from 'lucide-react';
 import type { DashboardData } from '@/types';
 import { api, errorMessage, LANGUAGES } from '@/lib/client';
+import { AccountSettings } from './AccountSettings';
 
 interface Props {
   data: DashboardData;
@@ -67,8 +68,6 @@ export function SettingsView({ data, onRefresh }: Props) {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState('member');
 
-  const [currentPw, setCurrentPw] = useState('');
-  const [newPw, setNewPw] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [deletePw, setDeletePw] = useState('');
   const [busy, setBusy] = useState('');
@@ -152,22 +151,6 @@ export function SettingsView({ data, onRefresh }: Props) {
       await api('/api/workspace/switch', { body: { workspaceId } });
       window.location.reload();
     });
-
-  const resendVerification = () =>
-    act('verify', async () => {
-      const res = await api<{ message: string }>('/api/account/verify/resend', { method: 'POST', body: {} });
-      toast.success(res.message);
-    });
-
-  const changePassword = (e: React.FormEvent) => {
-    e.preventDefault();
-    act('pw', async () => {
-      await api('/api/account/password/change', { body: { current: currentPw, next: newPw } });
-      toast.success('Password changed.');
-      setCurrentPw('');
-      setNewPw('');
-    });
-  };
 
   const deleteAccount = (e: React.FormEvent) => {
     e.preventDefault();
@@ -353,22 +336,7 @@ export function SettingsView({ data, onRefresh }: Props) {
             <p>Sign-in, your data, and deleting your account.</p>
           </div>
         </div>
-        <p style={{ fontSize: '0.85rem', display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <Mail size={14} /> {data.user.email}
-          {data.user.emailVerified ? <span className="badge badge-success">Verified</span> : (
-            <>
-              <span className="badge badge-warning">Not verified</span>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={resendVerification} disabled={busy === 'verify'}>Resend email</button>
-            </>
-          )}
-        </p>
-
-        <form onSubmit={changePassword} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-          <div className="form-group"><label className="form-label" htmlFor="pw-cur">Current password</label><input id="pw-cur" type="password" autoComplete="current-password" className="input-field" value={currentPw} onChange={(e) => setCurrentPw(e.target.value)} /></div>
-          <div className="form-group"><label className="form-label" htmlFor="pw-new">New password</label><input id="pw-new" type="password" autoComplete="new-password" minLength={10} className="input-field" value={newPw} onChange={(e) => setNewPw(e.target.value)} /></div>
-          <button type="submit" className="btn btn-secondary" disabled={newPw.length < 10 || busy === 'pw'}><KeyRound size={14} /> Change password</button>
-        </form>
-        <p className="text-subtle" style={{ fontSize: '0.7rem' }}>Signed in with Google and never set a password? Leave “current password” empty.</p>
+        <AccountSettings user={data.user} onRefresh={onRefresh} />
 
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           <a className="btn btn-ghost btn-sm" href="/api/account/export"><Download size={13} /> Export my data</a>

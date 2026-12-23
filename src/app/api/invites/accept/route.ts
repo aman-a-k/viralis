@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { requireWorkspace, audit, WORKSPACE_COOKIE } from '@/lib/workspace';
 import { errorResponse, badRequest } from '@/lib/http';
 import { sha256 } from '@/lib/crypto';
+import { markEmailVerified } from '@/services/accounts';
 
 /** Joins the workspace an invite is for. The signed-in email must match the invited one. */
 export async function POST(req: Request) {
@@ -21,9 +22,9 @@ export async function POST(req: Request) {
         create: { workspaceId: invite.workspaceId, userId: ctx.userId, role: invite.role },
       }),
       prisma.invite.update({ where: { id: invite.id }, data: { acceptedAt: new Date() } }),
-      // Accepting an emailed invite proves the address.
-      prisma.user.update({ where: { id: ctx.userId }, data: { emailVerified: new Date() } }),
     ]);
+    // Accepting an emailed invite proves the address.
+    await markEmailVerified(ctx.userId);
     await audit({ workspaceId: invite.workspaceId, userId: ctx.userId }, 'member.join', { inviteId: invite.id });
     const res = NextResponse.json({ success: true });
     res.cookies.set(WORKSPACE_COOKIE, invite.workspaceId, { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 365 * 24 * 60 * 60 });

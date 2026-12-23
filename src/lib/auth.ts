@@ -6,6 +6,7 @@ import bcrypt from "bcryptjs";
 import type { NextAuthOptions } from "next-auth";
 import { canCreateAccount } from "./signupPolicy";
 import { isLoginBlocked, recordLoginAttempt } from "./rateLimit";
+import { linkGoogleAccount, markEmailVerified } from "@/services/accounts";
 
 const providers: NextAuthOptions["providers"] = [];
 
@@ -95,12 +96,15 @@ export const authOptions: NextAuthOptions = {
   session: { strategy: "jwt", maxAge: 30 * 24 * 60 * 60 },
   secret: process.env.NEXTAUTH_SECRET,
   callbacks: {
-    signIn: async ({ user, account }) => {
+    signIn: async ({ user, account, profile }) => {
       if (account?.provider !== "google") return true;
       const email = user.email?.toLowerCase().trim();
-      if (!email) return false;
+      // Only an address Google itself has verified proves who this is.
+      if (!email || (profile as { email_verified?: boolean } | undefined)?.email_verified !== true) return false;
       const existing = await prisma.user.findUnique({ where: { email } });
-      return existing ? true : canCreateAccount(email);
+      if (!existing) return canCreateAccount(email);
+      await linkGoogleAccount(existing, account);
+      return true;
     },
     // Only ever redirect within this site after sign-in/out.
     redirect: async ({ url, baseUrl }) => {
@@ -113,12 +117,16 @@ export const authOptions: NextAuthOptions = {
       return baseUrl;
     },
     jwt: async ({ token, user }) => {
-      if (user) token.id = user.id;
+      if (user) {
+        token.id = user.id;
+        const row = await prisma.user.findUnique({ where: { id: user.id }, select: { sessionVersion: true } });
+        token.v = row?.sessionVersion ?? 0;
+      }
       return token;
     },
     session: async ({ session, token }) => {
       if (session.user && token?.id) {
-        (session.user as { id?: string }).id = token.id as string;
+        Object.assign(session.user, { id: token.id, v: (token.v as number | undefined) ?? 0 });
       }
       return session;
     },
@@ -126,10 +134,8 @@ export const authOptions: NextAuthOptions = {
   events: {
     // Google has already verified the address; record it so the account can
     // use features gated on a verified email.
-    signIn: async ({ user, account, profile }) => {
-      if (account?.provider === "google" && user.id && (profile as { email_verified?: boolean })?.email_verified !== false) {
-        await prisma.user.updateMany({ where: { id: user.id, emailVerified: null }, data: { emailVerified: new Date() } });
-      }
+    signIn: async ({ user, account }) => {
+      if (account?.provider === "google" && user.id) await markEmailVerified(user.id);
     },
     createUser: async ({ user }) => {
       const { ensurePersonalWorkspace } = await import("./workspace");

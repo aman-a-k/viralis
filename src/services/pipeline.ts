@@ -30,6 +30,7 @@ import {
   type TranscriptWord,
   type CaptionCue,
 } from '../lib/captions';
+import { localMediaEnabled, localMediaUrl } from '../lib/localMedia';
 import { describeLlmError, MissingApiKeyError, AiDeadlineError, withAiDeadline } from '../lib/llm';
 import { analyzeChunk, chunkTranscript, selectClips, candidatesPerChunk, type AnalyzedClip, type AnalyzeOptions } from './analyzerService';
 import { fetchYouTubeMetadata, fetchYouTubeVideo, fetchYouTubeDurationSeconds, extractVideoId } from './youtubeService';
@@ -504,6 +505,7 @@ function renderSource(project: Project): RenderPayload['source'] {
   if (project.sourceType === 'youtube' && project.sourceVideoUrl) return { youtubeUrl: project.sourceVideoUrl };
   if (project.sourceBlobPath) return { blobPath: project.sourceBlobPath };
   if (project.sourceVideoUrl && isBlobUrl(project.sourceVideoUrl)) return { legacyUrl: project.sourceVideoUrl };
+  if (project.sourceType === 'upload') throw badRequest('The original recording was deleted after your retention period, so this clip can’t be exported again. Upload the recording again to make new exports.', 'source_expired');
   throw badRequest('This clip has no source video to render from (it came from a pasted transcript). Download the captions instead.');
 }
 
@@ -602,6 +604,7 @@ export async function workerAssignment(job: Job) {
     return { jobId: job.id, type: job.type, attempt: job.attempts, source: await resolve(p.source), language: p.language };
   }
   const p = parsePayload<RenderPayload>(job);
+  const localTarget = `${renderPathPrefix(job.workspaceId)}${p.clipId}_${p.aspectRatio.replace(':', 'x')}_${job.id}-${job.attempts}.mp4`;
   return {
     jobId: job.id,
     type: job.type,
@@ -617,6 +620,8 @@ export async function workerAssignment(job: Job) {
     cropX: p.cropX,
     cues: p.cues,
     outputPrefix: renderPathPrefix(job.workspaceId),
+    // Without Blob storage (local development) the worker sends the file back to the app.
+    ...(localMediaEnabled() ? { upload: { pathname: localTarget, url: localMediaUrl('put', localTarget, ttl) } } : {}),
   };
 }
 
@@ -748,6 +753,27 @@ export async function sweepAbandonedJobs() {
     if (res) await onWorkerJobFailed(res.job, res.job.error || 'Processing failed.', true);
   }
   return abandoned.length;
+}
+
+/**
+ * Fails work the media worker never picked up within a day (it's down or
+ * misconfigured), so projects don't say "Waiting" forever and the customer
+ * gets their minutes or export back.
+ */
+export async function failStuckJobs(olderThanMs = 24 * 60 * 60 * 1000) {
+  const stuck = await prisma.job.findMany({
+    where: { status: 'queued', type: { in: ['transcribe', 'render'] }, updatedAt: { lt: new Date(Date.now() - olderThanMs) } },
+  });
+  let failed = 0;
+  for (const job of stuck) {
+    const message = 'Video processing was unavailable, so this didn’t run. Nothing was charged. Please try again.';
+    // Conditional on still being queued: the worker may claim it right now.
+    const res = await prisma.job.updateMany({ where: { id: job.id, status: 'queued' }, data: { status: 'failed', error: message, finishedAt: new Date() } });
+    if (!res.count) continue;
+    await onWorkerJobFailed(job, message, true);
+    failed += 1;
+  }
+  return failed;
 }
 
 export async function cancelProjectProcessing(workspaceId: string, projectId: string) {

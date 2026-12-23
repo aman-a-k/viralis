@@ -5,6 +5,7 @@ import { errorResponse } from '@/lib/http';
 import { workerConfigured } from '@/lib/jobs';
 import { billingConfigured } from '@/services/billing';
 import { emailConfigured } from '@/lib/email';
+import { googleLoginAvailable } from '@/lib/auth';
 import { aiConfigured } from '@/lib/llm';
 import { platformOAuthConfigured } from '@/services/youtubeConnection';
 import { blobAccess, storageConfigured } from '@/lib/storage';
@@ -42,6 +43,7 @@ export async function GET() {
         worker: workerConfigured(),
         billing: billingConfigured(),
         email: emailConfigured(),
+        googleSignIn: googleLoginAvailable,
         ai: aiConfigured(),
         youtubeOAuth: platformOAuthConfigured(),
         youtubeDataApi: Boolean(process.env.YOUTUBE_API_KEY),

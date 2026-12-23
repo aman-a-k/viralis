@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { canCreateAccount } from "@/lib/signupPolicy";
 import { hitRateLimit } from "@/lib/rateLimit";
 import { clientIp } from "@/lib/http";
+import { passwordProblem } from "@/lib/password";
+import { emailConfigured } from "@/lib/email";
 import { ensurePersonalWorkspace, audit } from "@/lib/workspace";
 import { sendVerificationEmail } from "@/lib/authTokens";
 
@@ -21,9 +23,8 @@ export async function POST(req: Request) {
     if (typeof email !== "string" || !EMAIL_RE.test(email.trim()) || email.length > 254) {
       return NextResponse.json({ success: false, error: "Enter a valid email address." }, { status: 400 });
     }
-    if (typeof password !== "string" || password.length < 10 || password.length > 200) {
-      return NextResponse.json({ success: false, error: "Use a password of at least 10 characters." }, { status: 400 });
-    }
+    const problem = passwordProblem(password, email);
+    if (problem) return NextResponse.json({ success: false, error: problem }, { status: 400 });
     if (acceptTerms !== true) {
       return NextResponse.json({ success: false, error: "Please accept the Terms and Privacy Policy." }, { status: 400 });
     }
@@ -53,9 +54,9 @@ export async function POST(req: Request) {
     await ensurePersonalWorkspace(user.id, user.name);
     await audit({ userId: user.id }, "account.create", { method: "password" }, ip);
 
-    let emailSent = true;
+    let emailSent = emailConfigured() || process.env.NODE_ENV !== "production";
     try {
-      await sendVerificationEmail({ id: user.id, email: normalizedEmail, name: user.name });
+      if (emailSent) await sendVerificationEmail({ id: user.id, email: normalizedEmail, name: user.name });
     } catch (err) {
       emailSent = false;
       console.error("[register] verification email failed", err);
