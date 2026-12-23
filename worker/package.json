@@ -4,12 +4,14 @@
   "private": true,
   "type": "module",
   "description": "Pulls transcription and render jobs from the Viralis app and runs them with whisper.cpp, yt-dlp and ffmpeg.",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
-    "@vercel/blob": "2.8.0",
+    "@vercel/blob": "^3.0.1",
     "express": "4.22.3"
   }
 }

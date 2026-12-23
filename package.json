@@ -9,17 +9,19 @@
     "lint": "eslint",
     "postinstall": "prisma generate",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "worker": "node scripts/dev-worker.mjs"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.3",
     "@prisma/client": "^5.22.0",
-    "@vercel/blob": "^2.8.0",
+    "@vercel/blob": "^3.0.1",
     "bcryptjs": "^2.4.3",
     "googleapis": "^171.4.0",
     "lucide-react": "^1.14.0",
-    "next": "^16.3.8",
+    "next": "^16.5.3",
     "next-auth": "^4.24.15",
+    "nodemailer": "^11.1.0",
     "openai": "^6.37.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
@@ -29,10 +31,11 @@
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.20.5",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "^16.3.8",
+    "eslint-config-next": "^16.5.3",
     "prisma": "^5.22.0",
     "tsx": "^4.21.0",
     "typescript": "^5",
@@ -42,7 +45,8 @@
   "overrides": {
     "next-auth": {
       "@auth/core": "0.41.3"
-    }
+    },
+    "nodemailer": "$nodemailer"
   },
   "engines": {
     "node": ">=20"
