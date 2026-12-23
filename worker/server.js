@@ -38,6 +38,7 @@ const APP_URL = (process.env.APP_URL || '').replace(/\/$/, '');
 const WORKER_SECRET = process.env.WORKER_SECRET || '';
 const BLOB_TOKEN = process.env.BLOB_READ_WRITE_TOKEN || '';
 const BLOB_ACCESS = process.env.BLOB_ACCESS === 'public' ? 'public' : 'private';
+const FFMPEG_BIN = process.env.FFMPEG_BIN || 'ffmpeg';
 const WHISPER_BIN = process.env.WHISPER_BIN || 'whisper-cli';
 const WHISPER_MODEL = process.env.WHISPER_MODEL || '';
 const WHISPER_THREADS = String(process.env.WHISPER_THREADS || 2);
@@ -210,7 +211,7 @@ async function transcribe(job, setProgress) {
     }
 
     setProgress('Preparing audio');
-    await execFileAsync('ffmpeg', ['-y', '-i', audioInput, '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath], {
+    await execFileAsync(FFMPEG_BIN, ['-y', '-i', audioInput, '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath], {
       timeout: 20 * 60 * 1000,
     });
     const durationSeconds = await probeDuration(wavPath);
@@ -254,7 +255,7 @@ async function probeDuration(file) {
 const FRAME = { '9:16': [1080, 1920], '1:1': [1080, 1080], '16:9': [1920, 1080] };
 
 async function renderClip(job, setProgress) {
-  if (!BLOB_TOKEN) throw new Error('BLOB_READ_WRITE_TOKEN is not set on the worker.');
+  if (!BLOB_TOKEN && !job.upload) throw new Error('BLOB_READ_WRITE_TOKEN is not set on the worker.');
   const { startTime, endTime, aspectRatio, captionStyle, captionPosition, layout, cropX, cues, clipId, outputPrefix } = job;
   const duration = Math.min(180, endTime - startTime);
   const [W, H] = FRAME[aspectRatio] || FRAME['9:16'];
@@ -300,7 +301,7 @@ async function renderClip(job, setProgress) {
 
     setProgress('Encoding');
     await execFileAsync(
-      'ffmpeg',
+      FFMPEG_BIN,
       [
         '-y', ...inputArgs, '-t', String(duration),
         '-filter_complex', filter, '-map', '[v]', '-map', '0:a?',
@@ -313,6 +314,12 @@ async function renderClip(job, setProgress) {
 
     setProgress('Uploading');
     const size = (await stat(outPath)).size;
+    if (job.upload) {
+      // Local development: the app stores the file itself.
+      const res = await fetch(job.upload.url, { method: 'PUT', body: createReadStream(outPath), duplex: 'half', headers: { 'Content-Length': String(size) } });
+      if (!res.ok) throw new Error(`Storing the export failed (HTTP ${res.status}).`);
+      return { pathname: job.upload.pathname, bytes: size };
+    }
     const blob = await put(`${outputPrefix}${clipId}_${aspectRatio.replace(':', 'x')}.mp4`, createReadStream(outPath), {
       access: BLOB_ACCESS,
       contentType: 'video/mp4',
@@ -328,17 +335,19 @@ async function renderClip(job, setProgress) {
 
 // --- yt-dlp -----------------------------------------------------------------
 
-// YouTube blocks anonymous requests from cloud IPs (429/403). With cookies,
-// only the "web" client supports authenticated sessions; without cookies
-// (local/dev), android/ios skip the JS-runtime step.
+// yt-dlp's own default choice of YouTube client goes first: it changes with
+// each release as YouTube turns clients off. Specific ones are only a
+// fallback. With cookies, only "web" supports a signed-in session.
 function ytDlpClientsFor(hasCookies) {
-  return hasCookies ? ['web'] : ['android', 'ios', 'web'];
+  return hasCookies ? ['default', 'web'] : ['default', 'android', 'ios', 'web'];
 }
 
 async function runYtDlpWithRetry(args, label) {
   const hasCookies = existsSync(COOKIES_PATH);
   const cookieArgs = hasCookies ? ['--cookies', COOKIES_PATH] : [];
-  let lastErr;
+  // The first failure names the real reason (bot check, private, removed);
+  // the fallback clients mostly add a vague "no formats".
+  let firstErr;
   for (const client of ytDlpClientsFor(hasCookies)) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -347,7 +356,7 @@ async function runYtDlpWithRetry(args, label) {
           maxBuffer: 1024 * 1024 * 20,
         });
       } catch (err) {
-        lastErr = err;
+        firstErr ??= err;
         const msg = err?.stderr?.toString?.() || err?.message || '';
         console.warn(`[yt-dlp] ${label} (${client}, attempt ${attempt + 1}) failed: ${msg.slice(0, 300)}`);
         if (!/429|Too Many Requests|403|Forbidden/.test(msg)) break;
@@ -355,5 +364,5 @@ async function runYtDlpWithRetry(args, label) {
       }
     }
   }
-  throw lastErr;
+  throw firstErr;
 }

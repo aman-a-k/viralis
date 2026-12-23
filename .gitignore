@@ -59,6 +59,9 @@ next-env.d.ts
 test_vid.mp4
 test_youtube_ext.mjs
 
+# local media (development storage)
+/.data/
+
 # local databases (the app uses PostgreSQL)
 *.db
 *.db-journal

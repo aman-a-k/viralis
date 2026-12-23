@@ -1,4 +1,6 @@
+import { rm } from 'node:fs/promises';
 import { del, head, issueSignedToken, presignUrl } from '@vercel/blob';
+import { localMediaEnabled, localMediaFile, localMediaUrl } from './localMedia';
 
 /**
  * Customer media (uploaded recordings and rendered clips) lives in Vercel
@@ -20,7 +22,7 @@ export function blobAccess(): BlobAccess {
 }
 
 export function storageConfigured(): boolean {
-  return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+  return Boolean(process.env.BLOB_READ_WRITE_TOKEN) || localMediaEnabled();
 }
 
 const safeName = (name: string) =>
@@ -74,6 +76,7 @@ export async function signedReadUrl(stored: string, ttlSeconds = 15 * 60): Promi
     return stored;
   }
   if (/^https?:\/\//.test(stored) && blobAccess() === 'public') return stored;
+  if (localMediaEnabled()) return localMediaUrl('get', blobPathname(stored), ttlSeconds);
   if (blobAccess() === 'public') return (await head(stored)).url;
 
   const pathname = blobPathname(stored);
@@ -87,6 +90,10 @@ export async function signedReadUrl(stored: string, ttlSeconds = 15 * 60): Promi
 export async function deleteMedia(items: (string | null | undefined)[]) {
   const targets = items.filter((x): x is string => !!x && (isBlobUrl(x) || x.startsWith('ws/')));
   if (!targets.length || !storageConfigured()) return;
+  if (localMediaEnabled()) {
+    await Promise.all(targets.map((t) => localMediaFile(blobPathname(t))).map((f) => f && rm(f, { force: true })));
+    return;
+  }
   try {
     await del(targets);
   } catch (err) {

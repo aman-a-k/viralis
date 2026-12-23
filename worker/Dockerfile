@@ -3,7 +3,7 @@
 # bump the ARGs deliberately (and re-test) to upgrade.
 FROM node:22-slim
 
-ARG YTDLP_VERSION=2026.08.19
+ARG YTDLP_VERSION=2026.10.26
 ARG DENO_VERSION=v2.9.6
 ARG WHISPER_CPP_VERSION=v1.9.5
 # Multilingual model (Hindi, Kannada, Tamil, ... and English). base-q5_1 fits a
